@@ -4,6 +4,10 @@ Image Processing course project (2026) — **Ahmet Mert Mete** (220218023) & **A
  
 Compares two images and returns a **similarity score from 0 to 100** that stays meaningful when one of them is rotated, resized, cropped, recompressed or lightly edited. The tool also explains *why* two images match by drawing the matched keypoints and the aligned overlay.
 
+**[Report (PDF)](docs/report.pdf)** · **[Presentation (PDF, 5 slides)](docs/presentation.pdf)** · [PowerPoint](docs/presentation.pptx)
+
+![Interface](docs/app.png)
+
 ![Matched keypoints](docs/matches.jpg)
 
 ## Pipeline
@@ -13,18 +17,20 @@ Preprocessing → ORB keypoints → Matching + RANSAC alignment → SSIM + histo
 ```
 
 1. **Preprocessing** – both images are resized to a max side of 800 px (aspect ratio kept); grayscale copies are used for keypoints.
-2. **ORB keypoints** – up to 2000 ORB features per image (OpenCV).
+2. **ORB keypoints** – up to 2000 ORB features per image (OpenCV). If fewer than 500 are found (low-texture image), detection is repeated with a more sensitive FAST threshold.
 3. **Matching** – brute-force Hamming matching with **Lowe's ratio test** (0.75).
 4. **RANSAC alignment** – homography estimated with RANSAC; image B is warped onto image A. Degenerate homographies (flips, extreme scale, strong perspective) are rejected.
 5. **SSIM** – computed **only inside the overlapping region** of the aligned images.
-6. **HSV histogram** – correlation of H‑S and V histograms of the original colour images.
+6. **HSV histogram** – correlation of H‑S and V histograms, also only inside the overlapping region.
 7. **Score**
 
 ```
 score = 100 × (0.5 × inlier_ratio + 0.3 × SSIM + 0.2 × histogram_correlation)
 ```
 
-**Fallback:** if fewer than 10 good matches / inliers are found or no valid homography exists, alignment is skipped and the score is **capped at 20**, so colour similarity alone cannot make unrelated images look alike.
+`inlier_ratio` = RANSAC inliers ÷ half of the smaller keypoint count, limited to 1. A score of **40 or more** is reported as the same image.
+
+**Fallback:** if fewer than 10 good matches / inliers are found or no valid homography exists, alignment is skipped and the score is **capped at 20**, so colour similarity alone cannot make unrelated images look alike. (Pixel-identical images always score 100.)
 
 ![Aligned overlay](docs/overlay.jpg)
 
@@ -40,14 +46,20 @@ similarity/
 evaluation/
   make_dataset.py    builds the transformed test set + pairs.csv
   evaluate.py        precision / recall / F1, per-transformation results, weight tuning
-tests/               pytest unit tests
+tests/               pytest tests for the pipeline and the interface
+samples/             example images used by the app
 app.py               Streamlit interface
+docs/                report, presentation, figures
 results/             latest evaluation output (CSV)
 ```
 
 ## Setup
 
+Needs Python 3.11 or newer.
+
 ```bash
+git clone https://github.com/Ahmerte/Image_Similarity_Detection_Project.git
+cd Image_Similarity_Detection_Project/image-similarity-detection
 python -m venv .venv
 # Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
@@ -61,7 +73,13 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Upload an original and a second image; the app shows the score, its components, both baselines, the matched keypoints and the aligned overlay. Weights and the duplicate threshold can be changed from the sidebar.
+The browser opens at http://localhost:8501. Three modes:
+
+- **Try an example** – six ready pairs, including two different lighthouses that should *not* match
+- **Edit one image** – rotate, resize, crop, brighten, compress or write on an image and watch the score
+- **Upload two images** – compare your own files (try the ones in `samples/`)
+
+Below the score, the tabs show the matched points, the aligned overlay, the contribution of each measurement and the two baselines. Weights and the threshold can be changed in the sidebar.
 
 **Python**
 
@@ -76,41 +94,48 @@ print(res.as_dict())   # score, inlier_ratio, ssim, hist_corr, aligned, ...
 ## Evaluation
 
 ```bash
-# Build the test set from your own originals (put ~50 images in data/originals/)
-python -m evaluation.make_dataset --originals data/originals --out data/eval
-# ...or from scikit-image's built-in sample images
-python -m evaluation.make_dataset --use-samples --out data/eval
+# 24 Kodak photos (optional; any folder with your own images also works)
+git clone --depth 1 https://github.com/MohamedBakrAli/Kodak-Lossless-True-Color-Image-Suite.git data/kodak
 
-python -m evaluation.evaluate --pairs data/eval/pairs.csv          # initial weights
-python -m evaluation.evaluate --pairs data/eval/pairs.csv --tune   # grid-search weights
+# Build the test set: 18 scikit-image samples + the photos
+python -m evaluation.make_dataset --use-samples --originals data/kodak/PhotoCD_PCD0992 --out data/eval
+
+python -m evaluation.evaluate                     # results of the current settings
+python -m evaluation.evaluate --tune --out data/tune   # optional: grid-search the weights
 ```
 
-Each original is transformed automatically: rotation (25°, 90°), scaling (50 %, 150 %), 70 % crop, JPEG quality 20, brightness +50, text overlay and a rotate+scale+crop combination. Unrelated pairs are added as negatives. For each method the threshold that maximises F1 is selected.
+Each original is altered automatically in nine ways. Each original is also paired with three randomly chosen other images as negatives.
 
-### Preliminary results (18 scikit-image sample images, 216 pairs)
+### Results (42 images, 504 pairs)
 
-| Method | Threshold | Precision | Recall | F1 |
-|---|---|---|---|---|
-| Pixel-wise MSE | 12 | 0.897 | 0.809 | 0.851 |
-| pHash | 1 | 0.750 | 1.000 | 0.857 |
-| **Ours (ORB + RANSAC + SSIM + hist.)** | 13 | **0.988** | **0.988** | **0.988** |
+| Method | Threshold | Precision | Recall | F1 | AUC |
+|---|---|---|---|---|---|
+| Pixel-wise MSE | 8 | 0.866 | 0.820 | 0.842 | 0.818 |
+| pHash | 47 | 0.815 | 0.910 | 0.860 | 0.836 |
+| **Ours** | 40 (fixed) | **1.000** | **0.976** | **0.988** | **1.000** |
+
+The baselines use the threshold with the best F1 on this same set, which favours them.
 
 Mean score per transformation:
 
 | Transformation | MSE | pHash | Ours |
 |---|---|---|---|
-| Rotate 25° | 11.6 | 52.8 | 65.3 |
-| Rotate 90° | 48.8 | 52.8 | 90.2 |
-| Scale 50 % | 99.4 | 99.3 | 87.3 |
-| Scale 150 % | 99.8 | 99.1 | 91.0 |
-| Crop 70 % | 48.1 | 51.2 | 72.9 |
-| JPEG q20 | 99.5 | 99.1 | 81.5 |
-| Brightness +50 | 52.5 | 96.9 | 74.9 |
-| Text overlay | 95.9 | 85.9 | 90.6 |
-| Rotate + scale + crop | 31.9 | 57.1 | 75.5 |
-| **Unrelated** | 15.5 | 51.7 | **5.8** |
+| Rotate 25° | 6.3 | 53.3 | 88.1 |
+| Rotate 90° | 35.0 | 51.6 | 97.1 |
+| Scale 50 % | 99.3 | 99.4 | 95.4 |
+| Scale 150 % | 99.9 | 99.4 | 98.0 |
+| Crop 70 % | 42.2 | 52.7 | 82.6 |
+| JPEG q20 | 99.4 | 99.1 | 89.8 |
+| Brightness +50 | 52.9 | 96.9 | 81.7 |
+| Text overlay | 95.5 | 89.7 | 96.6 |
+| Rotate + scale + crop | 26.0 | 56.3 | 84.4 |
+| **Unrelated** | 15.1 | 50.3 | **4.6** |
 
-Observations so far: MSE fails under rotation and cropping; pHash cannot separate rotated/cropped copies from unrelated images (both score ≈ 52); the feature-based pipeline keeps transformed copies high and unrelated pairs low. Its weak spot is low-texture / synthetic images (e.g. a clock drawing) where ORB finds too few keypoints and the fallback is triggered. These numbers will be updated on the final ~50-image test set.
+### Known limits
+
+- Images without texture cannot be aligned. All nine missed copies are of one smooth colour wheel.
+- Mirrored copies are not recognised.
+- Unrelated pairs were chosen at random. Harder negatives (the same place from two angles) were not measured.
 
 ## Tests
 

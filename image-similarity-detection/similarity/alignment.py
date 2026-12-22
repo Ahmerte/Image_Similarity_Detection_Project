@@ -7,6 +7,8 @@ import cv2
 import numpy as np
 
 N_FEATURES = 2000
+MIN_KEYPOINTS = 500        # below this, retry with a more sensitive detector
+LOW_TEXTURE_FAST_THRESH = 5  # OpenCV default is 20
 RATIO = 0.75
 MIN_GOOD_MATCHES = 10
 RANSAC_REPROJ_THRESH = 5.0
@@ -28,11 +30,19 @@ class AlignmentResult:
         return int(self.inlier_mask.sum()) if self.inlier_mask is not None else 0
 
 
+def detect_keypoints(gray: np.ndarray):
+    """ORB keypoints + descriptors. Low-texture images get a second, more sensitive pass."""
+    kp, des = cv2.ORB_create(nfeatures=N_FEATURES).detectAndCompute(gray, None)
+    if len(kp) < MIN_KEYPOINTS:
+        orb = cv2.ORB_create(nfeatures=N_FEATURES, fastThreshold=LOW_TEXTURE_FAST_THRESH)
+        kp, des = orb.detectAndCompute(gray, None)
+    return kp, des
+
+
 def detect_and_match(gray_a: np.ndarray, gray_b: np.ndarray):
     """Detect ORB keypoints in both images and keep matches passing Lowe's ratio test."""
-    orb = cv2.ORB_create(nfeatures=N_FEATURES)
-    kp_a, des_a = orb.detectAndCompute(gray_a, None)
-    kp_b, des_b = orb.detectAndCompute(gray_b, None)
+    kp_a, des_a = detect_keypoints(gray_a)
+    kp_b, des_b = detect_keypoints(gray_b)
 
     if des_a is None or des_b is None or len(kp_a) < 2 or len(kp_b) < 2:
         return kp_a or [], kp_b or [], []
@@ -78,8 +88,9 @@ def align(gray_a: np.ndarray, gray_b: np.ndarray) -> AlignmentResult:
 
     res.homography = H
     res.inlier_mask = mask
-    # Inliers relative to the smaller keypoint set, so a cropped image is not
-    # penalised for keypoints that simply are not visible in it.
+    # Inliers relative to HALF of the smaller keypoint set (capped at 1), because
+    # even a perfect copy never re-finds every keypoint after resampling. Using the
+    # smaller set avoids penalising a crop for keypoints that are not visible in it.
     denom = max(min(len(kp_a), len(kp_b)), 1)
     res.inlier_ratio = float(min(1.0, mask.sum() / (0.5 * denom)))
     res.success = True

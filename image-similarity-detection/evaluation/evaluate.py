@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from similarity import compare_images, mse_score, phash_score
+from similarity import DUPLICATE_THRESHOLD, compare_images, mse_score, phash_score
 from similarity.pipeline import combine
 from similarity.preprocessing import load_image
 
@@ -43,12 +43,23 @@ def best_threshold(scores, labels):
     return best[1]
 
 
+def auc(scores, labels):
+    """Chance that a random duplicate pair scores higher than a random unrelated pair.
+
+    1.0 = perfect separation, 0.5 = guessing. Needs no threshold.
+    """
+    s, y = np.asarray(scores), np.asarray(labels)
+    diff = s[y == 1][:, None] - s[y == 0][None, :]
+    return float((diff > 0).mean() + 0.5 * (diff == 0).mean())
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pairs", default="data/eval/pairs.csv")
     ap.add_argument("--out", default="results")
     ap.add_argument("--threshold", type=float, default=None,
-                    help="Fixed threshold for all methods; default picks best F1 per method")
+                    help="Fixed threshold for all methods. Default: the app's threshold for "
+                         "ours, and the best-F1 threshold (in their favour) for the baselines")
     ap.add_argument("--tune", action="store_true", help="Grid-search pipeline weights")
     args = ap.parse_args()
 
@@ -99,11 +110,17 @@ def main():
     summary, thresholds = [], {}
     for m in METHODS:
         s = [r[m] for r in records]
-        t = args.threshold if args.threshold is not None else best_threshold(s, labels)
+        if args.threshold is not None:
+            t = args.threshold
+        elif m == "ours" and not args.tune:
+            t = DUPLICATE_THRESHOLD
+        else:
+            t = best_threshold(s, labels)
         thresholds[m] = t
         p, rc, f1 = prf(labels, (np.asarray(s) >= t).astype(int))
         summary.append({"method": m, "threshold": t, "precision": round(p, 3),
-                        "recall": round(rc, 3), "f1": round(f1, 3)})
+                        "recall": round(rc, 3), "f1": round(f1, 3),
+                        "auc": round(auc(s, labels), 3)})
 
     with open(out / "summary.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(summary[0].keys()))
@@ -128,9 +145,9 @@ def main():
         w.writerows(per_t)
 
     print("\n=== Overall ===")
-    print(f"{'method':<8}{'thr':>6}{'P':>8}{'R':>8}{'F1':>8}")
+    print(f"{'method':<8}{'thr':>6}{'P':>8}{'R':>8}{'F1':>8}{'AUC':>8}")
     for s in summary:
-        print(f"{s['method']:<8}{s['threshold']:>6.0f}{s['precision']:>8.3f}{s['recall']:>8.3f}{s['f1']:>8.3f}")
+        print(f"{s['method']:<8}{s['threshold']:>6.0f}{s['precision']:>8.3f}{s['recall']:>8.3f}{s['f1']:>8.3f}{s['auc']:>8.3f}")
     print("\n=== Per transformation (mean score / detection rate) ===")
     print(f"{'transform':<22}" + "".join(f"{m:>16}" for m in METHODS))
     for row in per_t:

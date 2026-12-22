@@ -3,6 +3,7 @@
 Usage:
     python -m evaluation.make_dataset --originals data/originals --out data/eval
     python -m evaluation.make_dataset --use-samples --out data/eval   # scikit-image sample images
+    python -m evaluation.make_dataset --use-samples --originals data/originals   # both
 
 Output: data/eval/<name>/original.jpg + one file per transformation,
 and data/eval/pairs.csv listing (image_a, image_b, transform, label).
@@ -40,6 +41,13 @@ def crop(img, keep=0.7, rng=random):
     h, w = img.shape[:2]
     ch, cw = int(h * keep), int(w * keep)
     y, x = rng.randint(0, h - ch), rng.randint(0, w - cw)
+    return img[y:y + ch, x:x + cw]
+
+
+def crop_center(img, keep=0.7):
+    h, w = img.shape[:2]
+    ch, cw = int(h * keep), int(w * keep)
+    y, x = (h - ch) // 2, (w - cw) // 2
     return img[y:y + ch, x:x + cw]
 
 
@@ -91,7 +99,7 @@ def load_originals(args):
             if img.dtype != np.uint8:
                 img = cv2.normalize(img, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
             yield name, img
-    else:
+    if args.originals:
         exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
         for p in sorted(Path(args.originals).iterdir()):
             if p.suffix.lower() in exts:
@@ -102,12 +110,15 @@ def load_originals(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--originals", default="data/originals")
+    ap.add_argument("--originals", default=None, help="Folder with your own original images")
     ap.add_argument("--use-samples", action="store_true")
     ap.add_argument("--out", default="data/eval")
     ap.add_argument("--unrelated-per-image", type=int, default=3)
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
+
+    if not (args.use_samples or args.originals):
+        ap.error("give --use-samples, --originals FOLDER, or both")
 
     rng = random.Random(args.seed)
     out = Path(args.out)

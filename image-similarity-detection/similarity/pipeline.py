@@ -17,6 +17,7 @@ from .preprocessing import preprocess
 # Initial weights from the proposal; tune with evaluation/evaluate.py --tune
 W_INLIER, W_SSIM, W_HIST = 0.5, 0.3, 0.2
 FALLBACK_CAP = 20.0  # max score when alignment fails
+DUPLICATE_THRESHOLD = 40.0  # score >= this -> "same image"; must stay above FALLBACK_CAP
 
 
 @dataclass
@@ -64,15 +65,21 @@ def compare_images(img_a: np.ndarray, img_b: np.ndarray, weights=None) -> Simila
     color_b, gray_b = preprocess(img_b)
 
     al = align(gray_a, gray_b)
-    hist = histogram_correlation(color_a, color_b)
 
     warped = mask = None
     ssim = 0.0
     if al.success:
         warped, mask = warp_to(color_b, al.homography, color_a.shape)
         ssim = masked_ssim(gray_a, cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY), mask)
+        hist = histogram_correlation(color_a, warped, mask)
+    else:
+        hist = histogram_correlation(color_a, color_b)
 
     score = combine(al.inlier_ratio, ssim, hist, al.success, weights)
+    reason = al.reason
+    if not al.success and np.array_equal(color_a, color_b):
+        # Flat images have no keypoints to match, but equal pixels are equal images.
+        score, reason = 100.0, "Pixel-identical images"
     return SimilarityResult(
         score=score,
         inlier_ratio=al.inlier_ratio,
@@ -81,7 +88,7 @@ def compare_images(img_a: np.ndarray, img_b: np.ndarray, weights=None) -> Simila
         aligned=al.success,
         n_good_matches=len(al.good_matches),
         n_inliers=al.n_inliers,
-        reason=al.reason,
+        reason=reason,
         alignment=al,
         img_a=color_a,
         img_b=color_b,

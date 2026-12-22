@@ -16,10 +16,12 @@ def load_image(path: str) -> np.ndarray:
 
 def decode_image(data: bytes) -> np.ndarray:
     """Decode an image from raw bytes (e.g. a Streamlit upload) as BGR."""
+    if not data:
+        raise ValueError("The file is empty")
     arr = np.frombuffer(data, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
-        raise ValueError("Could not decode image bytes")
+        raise ValueError("The file is not a readable image")
     return img
 
 
